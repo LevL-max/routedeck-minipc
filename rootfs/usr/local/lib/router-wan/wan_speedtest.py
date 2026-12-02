@@ -11,6 +11,7 @@ import threading
 import time
 import tty
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from wan_common import ROOT, MODE, active, atomic, read
 import wan_control
@@ -19,7 +20,14 @@ import wan_network as net
 ENDPOINT = '/api/wan/speedtest'
 STATE_FILE = ROOT / 'speedtest.json'
 HOST = 'mirror.yandex.ru'
-URL = 'https://' + HOST + '/ubuntu-releases/24.04/ubuntu-24.04.4-desktop-amd64.iso'
+LISTING = 'https://' + HOST + '/ubuntu-releases/24.04/'
+URL = LISTING + 'ubuntu-24.04.4-desktop-amd64.iso'
+# speedtest-v2 (2026-12): the mirror answers ISO downloads with 302 to the Yandex CDN, which
+# redirects again to a node near the client. Each hop is resolved through the 4G DNS and
+# requested through the modem; only Yandex HTTPS hosts are followed.
+YANDEX_SUFFIXES = ('.yandex.ru', '.yandex.net')
+MAX_REDIRECTS = 4
+ISO_NAME = re.compile(r'ubuntu-24\.04(?:\.(\d{1,2}))?-desktop-amd64\.iso')
 STREAMS, STREAM_BYTES, SECONDS = 3, 32 * 1024 * 1024, 20
 _lock = threading.RLock()
 _cancel = threading.Event()
@@ -189,20 +197,98 @@ def radio():
         return {}
 
 
-def curl_args(cfg, address, stream):
-    return ['curl', '-q', '-4', '-sS', '--fail', '--noproxy', '*',
-            '--interface', 'if!'+cfg['interface'], '--resolve', HOST+':443:'+address,
-            '--proto', '=https', '--connect-timeout', '5', '--max-time', str(SECONDS),
-            '--range', str(stream*STREAM_BYTES)+'-'+str((stream+1)*STREAM_BYTES-1),
-            '--max-filesize', str(STREAM_BYTES), '--output', '/dev/null',
-            '--write-out', '%{json}', URL]
+def curl_base(cfg, host, address, seconds):
+    # The socket is bound to the modem (if!) and the name pinned to an address from the 4G DNS.
+    return ['curl', '-q', '-4', '-sS', '--noproxy', '*',
+            '--interface', 'if!'+cfg['interface'], '--resolve', host+':443:'+address,
+            '--proto', '=https', '--connect-timeout', '5', '--max-time', str(seconds)]
+
+
+def curl_args(cfg, url, host, address, stream):
+    return curl_base(cfg, host, address, SECONDS) + [
+        '--fail', '--range', str(stream*STREAM_BYTES)+'-'+str((stream+1)*STREAM_BYTES-1),
+        '--max-filesize', str(STREAM_BYTES), '--output', '/dev/null',
+        '--write-out', '%{json}', url]
+
+
+def yandex_host(url):
+    parts = urlsplit(url)
+    host = (parts.hostname or '').lower()
+    if parts.scheme != 'https' or parts.username or parts.password or ':' in parts.netloc \
+            or not (host == HOST or host.endswith(YANDEX_SUFFIXES)):
+        raise RuntimeError('The download server redirected outside Yandex HTTPS; test stopped.')
+    return host
+
+
+def address_for(cfg, host):
+    """First public IPv4 of host from the 4G DNS, reachable directly through the modem."""
+    address = next((str(ipaddress.IPv4Address(a)) for a in net.resolve('lte', cfg, host)
+                    if ipaddress.IPv4Address(a).is_global), None)
+    if not address:
+        raise RuntimeError('The 4G DNS lookup returned no usable public IPv4 address.')
+    route = json.loads(run(['ip', '-j', '-4', 'route', 'get', address, 'from', cfg['address'], 'oif', cfg['interface']]).stdout)
+    if not route or route[0].get('dev') != cfg['interface'] or route[0].get('type') in ('unreachable', 'blackhole', 'prohibit'):
+        raise RuntimeError('No direct route through the modem. Ethernet fallback is disabled for this test.')
+    return address
+
+
+def probe(cfg, url, host, address):
+    """One-byte range request through the modem: curl exit code and its write-out data."""
+    p = run(curl_base(cfg, host, address, 8) + ['--range', '0-0', '--max-filesize', '1048576',
+                                                '--output', '/dev/null', '--write-out', '%{json}', url], 11)
+    try:
+        data = json.loads(p.stdout or '{}')
+    except ValueError:
+        data = {}
+    return p.returncode, data if isinstance(data, dict) else {}
+
+
+def newest_iso(cfg):
+    """The mirror drops old point releases: the newest 24.04 desktop ISO it lists, or None."""
+    p = subprocess.run(curl_base(cfg, HOST, address_for(cfg, HOST), 8) + ['--fail', '--max-filesize', '1048576', LISTING],
+                       capture_output=True, timeout=11)
+    page = p.stdout.decode('utf-8', 'replace') if p.returncode == 0 else ''
+    versions = {m[0]: int(m[1] or 0) for m in ISO_NAME.finditer(page)}
+    return LISTING + max(versions, key=versions.get) if versions else None
+
+
+def locate(cfg):
+    """Follow the mirror's redirects through 4G to the node that serves byte ranges."""
+    url, listing_checked = URL, False
+    for _ in range(MAX_REDIRECTS + 1):
+        if _cancel.is_set():
+            raise InterruptedError('Test cancelled.')
+        host = yandex_host(url)
+        address = address_for(cfg, host)
+        code, data = probe(cfg, url, host, address)
+        status = data.get('http_code') or 0
+        if status and data.get('local_ip') != cfg['address']:
+            raise RuntimeError('The download did not use the expected 4G address; result discarded.')
+        if status == 206:
+            if code == 0:
+                return url, host, address
+            raise RuntimeError('The download node did not finish a test request through 4G (curl exit %s).' % code)
+        if status in (301, 302, 303, 307, 308) and data.get('redirect_url'):
+            url = data['redirect_url']
+            continue
+        if status in (404, 410) and not listing_checked:
+            listing_checked = True
+            newer = newest_iso(cfg)
+            if newer and newer != URL:
+                url = newer
+                continue
+        if not status:
+            raise RuntimeError('The download server could not be reached through 4G (curl exit %s).' % code)
+        raise RuntimeError('The download server answered HTTP %s instead of partial content through 4G.' % status)
+    raise RuntimeError('The download server redirected too many times.')
 
 
 def validate_stream(code, data, cfg):
     # Exit 28 is expected at the intentional time limit, but only after a valid
     # partial-content response with payload from the verified LTE source address.
     if code not in (0, 28) or data.get('http_code') != 206:
-        raise RuntimeError('The download server did not return usable partial content through 4G.')
+        raise RuntimeError('The download server did not return usable partial content through 4G (HTTP %s, curl exit %s).'
+                           % (data.get('http_code') or '-', code))
     if data.get('local_ip') != cfg['address']:
         raise RuntimeError('The download did not use the expected 4G address; result discarded.')
     if not 0 < data.get('size_download', 0) <= STREAM_BYTES:
@@ -228,19 +314,13 @@ def worker():
         cfg = lte_config()
         snapshot = (active(), MODE.read_text())
         publish(message='Resolving the download server through 4G…', phase='preparing')
-        addresses = net.resolve('lte', cfg, HOST)
-        address = next((str(ipaddress.IPv4Address(a)) for a in addresses if ipaddress.IPv4Address(a).is_global), None)
-        if not address:
-            raise RuntimeError('The 4G DNS lookup returned no usable public IPv4 address.')
-        route = json.loads(run(['ip', '-j', '-4', 'route', 'get', address, 'from', cfg['address'], 'oif', cfg['interface']]).stdout)
-        if not route or route[0].get('dev') != cfg['interface'] or route[0].get('type') in ('unreachable', 'blackhole', 'prohibit'):
-            raise RuntimeError('No direct route through the modem. Ethernet fallback is disabled for this test.')
+        url, host, address = locate(cfg)
         if _cancel.is_set():
             raise InterruptedError('Test cancelled.')
         started = time.monotonic()
         publish(message='Measuring 4G download…', phase='download', download_started_at=time.time())
         for i in range(STREAMS):
-            processes.append(subprocess.Popen(curl_args(cfg, address, i), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True))
+            processes.append(subprocess.Popen(curl_args(cfg, url, host, address, i), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True))
         samples, next_radio = [], started + 3
         while any(p.poll() is None for p in processes):
             if _cancel.is_set():
@@ -278,7 +358,7 @@ def worker():
         count = sum(x['size_download'] for x in results)
         result = {'download_mbps': round(count*8/seconds/1000000, 2), 'mib': round(count/1048576, 1),
                   'seconds': round(seconds, 1), 'wall_seconds': round(wall_seconds, 1), 'at': int(time.time()),
-                  'interface': cfg['interface'], 'local_ip': cfg['address'], 'server': HOST,
+                  'interface': cfg['interface'], 'local_ip': cfg['address'], 'server': host,
                   'radio': samples[-1] if samples else {}, 'radio_samples': samples, 'radio_schema': 2,
                   'streams': STREAMS, 'production_unchanged': True}
         publish(status='complete', phase='complete', message='4G download test complete.', last_result=result, finished_at=time.time())
