@@ -26,7 +26,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TS="$(date -u +%Y%m%d-%H%M%S)"
 BACKUP="/var/backups/routedeck/install-$TS"
 DRY=0 YES=0 CHECK=0 REBOOT=0 NO_SECRETS=0
-HOST="" PROFILE_DIR="" PROFILE_NAME="" WAN="" LAN="" SECRETS="" MODE=""
+HOST="" PROFILE_DIR="" PROFILE_NAME="" WAN="" LAN="" SECRETS="" MODE="" SECRET_UNITS=""
 CLEAN=()
 
 say()  { printf '\n== %s\n' "$*"; }
@@ -394,6 +394,9 @@ secrets() {
   prof=$(sed -n 's/^PROFILE=//p' "$tmp/secrets.env")
   from=$(sed -n 's/^SECRETS_WAN_IF=//p' "$tmp/secrets.env")
   info "bundle: profile $prof, snapshot $(sed -n 's/^SNAPSHOT_DATE=//p' "$tmp/secrets.env"), WAN inside: $from -> $WAN"
+  # Personal add-ons in the bundle (e.g. a sidecar next to Mihomo) bring their own units.
+  SECRET_UNITS=$(sed -n 's/^UNITS_ENABLE=//p' "$tmp/secrets.env")
+  [ -z "$SECRET_UNITS" ] || info "units from the bundle, enabled with the rest: $SECRET_UNITS"
   [ "$prof" = "$PROFILE_NAME" ] || ask "Bundle belongs to profile $prof, not $PROFILE_NAME. Use it anyway?" || die "stopped"
   local args=(secrets --bundle "$tmp" --root / --backup "$BACKUP" --wan-from "$from" --wan-to "$WAN")
   [ "$DRY" = 1 ] && args+=(--dry-run)
@@ -419,6 +422,14 @@ services() {
     if [ "$DRY" = 1 ]; then info "would $state $unit (now $now)"; continue; fi
     systemctl "$state" "$unit" >/dev/null 2>&1 && info "$state $unit" || warn "could not $state $unit"
   done < <(grep -vE '^[[:space:]]*(#|$)' "$REPO/lock/units.txt")
+  for unit in $SECRET_UNITS; do
+    systemctl cat "$unit" >/dev/null 2>&1 || { info "absent: $unit (from the bundle)"; continue; }
+    now=$(systemctl is-enabled "$unit" 2>/dev/null || true)
+    [ "$now" = enabled ] && continue
+    changes=$((changes + 1))
+    if [ "$DRY" = 1 ]; then info "would enable $unit (from the bundle, now $now)"; continue; fi
+    systemctl enable "$unit" >/dev/null 2>&1 && info "enable $unit (from the bundle)" || warn "could not enable $unit"
+  done
   [ "$changes" -gt 0 ] || info "all unit states already match"
 }
 

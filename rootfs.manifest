@@ -28,6 +28,7 @@ F	usr/local/lib/router-xray/probes.py	644	root	root	0	-
 F	usr/local/lib/router-xray/router_platform.py	644	root	root	0	-
 F	usr/local/lib/router-xray/router_transport.py	644	root	root	0	-
 F	usr/local/lib/router-xray/xray_control.py	644	root	root	0	-
+F	usr/local/sbin/mihomo-4g-dns	755	root	root	0	-
 F	usr/local/sbin/mihomo-runtime-hook	755	root	root	0	-
 F	usr/local/sbin/mihomo-wait-lan	755	root	root	1	-
 F	usr/local/sbin/net-awg	755	root	root	0	-
@@ -51,6 +52,7 @@ F	etc/systemd/system/isc-dhcp-server.service.d/50-restart.conf	644	root	root	1	-
 F	etc/systemd/system/mihomo.service	644	root	root	0	-
 F	etc/systemd/system/mihomo.service.d/10-router-wan.conf	644	root	root	0	-
 F	etc/systemd/system/mihomo.service.d/30-xray.conf	644	root	root	0	-
+F	etc/systemd/system/mihomo.service.d/40-4g-dns.conf	644	root	root	0	-
 F	etc/systemd/system/router-cpu-boost.service	644	root	root	0	-
 F	etc/systemd/system/router-kernel-retention.service	644	root	root	0	-
 F	etc/systemd/system/router-kernel-retention.timer	644	root	root	0	-

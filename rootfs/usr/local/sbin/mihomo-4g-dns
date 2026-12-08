@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""mihomo-4g-dns: put the CURRENT 4G operator DNS (bearer DNS from ModemManager) at the head of Mihomo's
+default-nameserver and proxy-server-nameserver, right before every Mihomo start (systemd ExecStartPre,
+after router-wan bind-mihomo). PC1/PC2, user OK 2026-11-21.
+
+ONLY while Mihomo runs on 4G (top-level interface-name wwanN, set by router-wan bind-mihomo; PC1/PC2
+restart Mihomo on every WAN switch). On Ethernet the hook takes its addresses out again, so the config
+is byte-identical to the one without the hook (user requirement: no DNS change outside 4G). In AWG,
+TUN and DIRECT modes Mihomo does not run on PC1/PC2, so nothing applies there.
+
+Why: under a mobile whitelist the operator's own DNS answers while Yandex DNS (77.88.8.8/.1) does not, so
+without it Mihomo on 4G cannot resolve proxy server names. The address follows the SIM: when the SIM or
+operator changes (e.g. a T-Mobile SIM), the next Mihomo start swaps the old operator DNS for the new one.
+
+- Only addresses this hook added itself (kept in /var/lib/mihomo-4g-dns/state.json) are ever removed.
+  With no bearer DNS (modem down) nothing changes: the last known operator DNS stays.
+- Text edit of /etc/mihomo/config.yaml (comments, anchors, order kept); a YAML alias follows its anchor.
+  A semantic check (only those two lists changed, exactly as intended) runs before an atomic write.
+- Any problem: the file stays as it is and Mihomo still starts (the unit line has the '-' prefix).
+Usage: mihomo-4g-dns [--dry-run] [--config PATH] [--state PATH] [--dns A,B]   (the options are for tests)
+"""
+import copy
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+import yaml
+
+KEYS = ('default-nameserver', 'proxy-server-nameserver')
+
+
+def arg(name, default=None):
+    return sys.argv[sys.argv.index(name) + 1] if name in sys.argv[:-1] else default
+
+
+CONF = arg('--config', '/etc/mihomo/config.yaml')
+STATE = arg('--state', '/var/lib/mihomo-4g-dns/state.json')
+DRY = '--dry-run' in sys.argv
+
+
+def log(msg):
+    print(f'mihomo-4g-dns: {msg}', flush=True)
+
+
+def sh(cmd):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=8, stdin=subprocess.DEVNULL).stdout
+    except Exception:
+        return ''
+
+
+def bearer_dns():
+    m = re.search(r'modem\.generic\.bearers\.value\[\d+\]\s*:\s*(\S+)', sh(['mmcli', '-m', 'any', '--output-keyvalue']))
+    if not m:
+        return []
+    return re.findall(r'bearer\.ipv4-config\.dns\.value\[\d+\]\s*:\s*(\d+\.\d+\.\d+\.\d+)',
+                      sh(['mmcli', '-b', m.group(1), '--output-keyvalue']))
+
+
+def plan_list(old, add, remove):
+    keep = [v for v in old if v not in remove or v in add]
+    return [ip for ip in add if ip not in keep] + keep
+
+
+def edit_text(raw, add, remove):
+    nl = '\r\n' if '\r\n' in raw else '\n'
+    lines = raw.split(nl)
+    start = next((i for i, l in enumerate(lines) if re.match(r'^dns:\s*$', l)), None)
+    if start is None:
+        raise ValueError('no top-level dns: block')
+    end = next((i for i in range(start + 1, len(lines))
+                if lines[i].strip() and not lines[i].startswith((' ', '\t', '#'))), len(lines))
+    key_re = re.compile(r'^(\s+)(' + '|'.join(map(re.escape, KEYS)) + r'):\s*(&\S+)?\s*$')
+    out, i = lines[:start + 1], start + 1
+    while i < end:
+        out.append(lines[i])
+        m = key_re.match(lines[i])
+        if not m:
+            i += 1
+            continue
+        j, items = i + 1, []
+        while j < end and re.match(r'^\s*-\s+', lines[j]):
+            items.append(lines[j])
+            j += 1
+        if not items:
+            raise ValueError(f'dns.{m.group(2)} is not a block list')
+        ind = re.match(r'^(\s*)-', items[0]).group(1)
+        val = lambda x: re.sub(r'^\s*-\s+', '', x).strip().strip('\'"')
+        keep = [x for x in items if val(x) not in remove or val(x) in add]
+        have = {val(x) for x in keep}
+        out.extend([f'{ind}- {ip}' for ip in add if ip not in have] + keep)
+        i = j
+    out.extend(lines[end:])
+    return nl.join(out)
+
+
+def check(before, after, add, remove):
+    b, a = yaml.safe_load(before) or {}, yaml.safe_load(after) or {}
+    bd, ad = b.get('dns') or {}, a.get('dns') or {}
+    for k in KEYS:
+        if k in bd:
+            want = plan_list(list(bd[k]), add, remove)
+            if not want or ad.get(k) != want:
+                raise ValueError(f'dns.{k} came out as {ad.get(k)}, expected {want}')
+    b2, a2 = copy.deepcopy(b), copy.deepcopy(a)
+    for k in KEYS:
+        (b2.get('dns') or {}).pop(k, None)
+        (a2.get('dns') or {}).pop(k, None)
+    if b2 != a2:
+        raise ValueError('something besides the two DNS lists would change')
+
+
+def mihomo_wan(raw):
+    m = re.search(r'(?m)^interface-name:\s*["\']?([^"\'\s#]+)', raw)
+    return m.group(1) if m else ''
+
+
+def main():
+    raw = open(CONF).read()
+    wan = mihomo_wan(raw)
+    removing = '--remove' in sys.argv  # rollback: take out every address this hook added
+    why = 'removed'
+    if not removing and not re.fullmatch(r'wwan\d+', wan):
+        # Ethernet (or anything but 4G): the config must be exactly as without this hook.
+        removing, why = True, f'Mihomo on {wan or "no interface"} (not 4G): removed'
+    forced = arg('--dns')
+    cur = [] if removing else ([x for x in forced.split(',') if x] if forced else bearer_dns())
+    try:
+        prev = json.load(open(STATE)).get('injected', [])
+    except Exception:
+        prev = []
+    if not cur and not removing:
+        log(f'no 4G bearer DNS now; config left as it is (last injected: {", ".join(prev) or "none"})')
+        return
+    remove = [ip for ip in prev if ip not in cur]
+    new = edit_text(raw, cur, remove)
+    check(raw, new, cur, remove)
+    if new == raw:
+        log(f'Mihomo on {wan or "no interface"} (not 4G): nothing added' if removing and why != 'removed' else
+            'nothing to remove' if removing else f'4G DNS {", ".join(cur)} already in place')
+    elif DRY:
+        log(f'dry-run: would add {", ".join(cur) or "nothing"}' + (f', remove {", ".join(remove)}' if remove else ''))
+        return
+    else:
+        st = os.stat(CONF)
+        tmp = CONF + '.4gdns-new'
+        with open(tmp, 'w') as f:
+            f.write(new)
+        os.chmod(tmp, st.st_mode & 0o7777)
+        os.chown(tmp, st.st_uid, st.st_gid)
+        os.replace(tmp, CONF)
+        log(f'{why} {", ".join(remove)}' if removing else
+            f'4G DNS {", ".join(cur)} put first' + (f'; removed old {", ".join(remove)}' if remove else ''))
+    if DRY:
+        return
+    if removing:
+        if os.path.exists(STATE):
+            os.unlink(STATE)
+        return
+    if cur != prev:
+        try:
+            if os.path.dirname(STATE):
+                os.makedirs(os.path.dirname(STATE), exist_ok=True)
+            with open(STATE, 'w') as f:
+                json.dump({'injected': cur, 'updated': time.strftime('%F %T UTC', time.gmtime())}, f)
+        except OSError as e:
+            log(f'state not saved ({e.__class__.__name__}); a later operator change will not remove {", ".join(cur)}')
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception as e:
+        log(f'skipped ({e.__class__.__name__}: {str(e)[:150]}); the config is written only after all checks pass')
+    sys.exit(0)

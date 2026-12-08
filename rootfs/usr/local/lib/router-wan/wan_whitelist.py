@@ -1,8 +1,8 @@
-"""Whitelist watch for both WANs (lte-whitelist-v1).
+"""Whitelist watch for both WANs (lte-whitelist-v1, v1.2: band-flip reconnect).
 
 During a mobile whitelist period the operator lets only approved (mostly Russian) services
 through: Russian sites open, foreign TLS is reset right after the TCP connect. A data session
-opened in that period stays filtered after the period ends, until the bearer reconnects.
+opened in that period can stay filtered after the period ends.
 Ethernet can meet the same thing upstream: a router or an external modem on a mobile link.
 
 Every few minutes the router-wan monitor checks several Russian and several foreign sites over
@@ -10,13 +10,19 @@ each WAN separately (that WAN's own DNS, sockets bound to its interface and addr
 looks like a whitelist when at least 3 of 4 Russian sites answer and at most 1 of 5 foreign ones
 does; it looks normal when 3 or more foreign sites answer; anything else (outage, partial) counts
 for neither. Three whitelist-like samples raise the warning, two normal ones clear it.
-While the 4G warning stands the modem re-registers at most once per hour: disconnect and detach
-(disable), as a band change does; the monitor's next simple-connect enables, registers and connects
-it again, as after any drop. A plain disconnect is not enough: the operator keeps the network side
-of the session (same address, same filtering). Ethernet only warns: its mobile session, if any,
-lives in another device.
+
+While the 4G warning stands the modem re-registers at most once per hour with a band flip (v1.2):
+the bands of the cells in use (primary and secondary) go off, the modem registers and connects on
+another band, then the saved band set comes back and the modem connects again. v1.0/v1.1 did a
+disconnect plus detach (mmcli --disable) instead; on these modems and this network that never
+replaced a filtered session (every recorded attempt 10-20 .. 11-09 "did not help"), while a band
+change did each time (10-20 PC2/PC3, 11-09 PC3). The saved set goes to whitelist.json before the
+change, so a crash, a monitor restart or a reboot halfway still gets it back on the next rounds,
+unless someone set other bands meanwhile. Ethernet only warns: its mobile session, if any, lives
+in another device.
 """
 import concurrent.futures
+import re
 import socket
 import ssl
 import threading
@@ -24,6 +30,7 @@ import time
 from time import gmtime, strftime
 
 from wan_common import ROOT, active, atomic, event, locks, read, run
+import wan_bands as bands
 import wan_control as control
 import wan_modem as modem
 import wan_network as net
@@ -47,6 +54,7 @@ CONFIRM = 60             # sooner while a verdict is building up
 AFTER_RECONNECT = 90     # first sample after a reconnect
 FIRST = 60               # first sample after the monitor starts
 RECONNECT_GAP = 3600     # at most one automatic 4G reconnect per hour
+FLIP_REGISTER = 45       # registration wait on the other band and after the restore
 TIMEOUT = 5
 HISTORY = 10
 
@@ -127,6 +135,7 @@ class Tracker:
         self.pending_result = False
         self.last_reconnect = saved.get('last_reconnect')
         self.history = list(saved.get('history') or [])[-HISTORY:]
+        self.restore = saved.get('restore')  # v1.2: saved bands of a flip that has not finished
 
     def due(self, now):
         return now >= self.next_check
@@ -150,7 +159,7 @@ class Tracker:
         self.next_check = now + (CONFIRM if building else INTERVAL)
 
     def reconnect_due(self, wall):
-        if self.state != 'suspected':
+        if self.state != 'suspected' or self.restore:
             return False
         if self.last_reconnect is None:
             return True
@@ -178,6 +187,10 @@ class Tracker:
                   'auto_reconnect': reconnects}
         if reconnects:
             result.update(last_reconnect=self.last_reconnect, last_result=last.get('result'))
+            if last.get('method'):
+                result['last_method'] = last['method']
+            if self.restore:
+                result['restore_pending'] = True
             if self.state == 'suspected':
                 result['next_reconnect'] = (None if self.last_reconnect is None
                                             else int(self.last_reconnect + RECONNECT_GAP))
@@ -188,6 +201,7 @@ _trackers = {}
 _workers = {}
 _done = {}
 _lock = threading.Lock()
+_restore_error = {'text': None}
 
 
 def _run(wan, cfg):
@@ -209,34 +223,175 @@ def busy_elsewhere():
 
 def save():
     tracker = _trackers['lte']
-    atomic(STATE, {'lte': {'last_reconnect': tracker.last_reconnect, 'history': tracker.history}})
+    state = {'last_reconnect': tracker.last_reconnect, 'history': tracker.history}
+    if tracker.restore:
+        state['restore'] = tracker.restore
+    atomic(STATE, {'lte': state})
+
+
+def serving_bands(cells):
+    """LTE bands of the cells in use, primary first: ['eutran-3', 'eutran-7']."""
+    names = []
+    for cell in [cells.get('primary') or {}, *(cells.get('scells') or [])]:
+        match = re.fullmatch(r'B([0-9]+)', str(cell.get('band', '')))
+        if match and 'eutran-' + match[1] not in names:
+            names.append('eutran-' + match[1])
+    return names
+
+
+def cells_text(cells):
+    """'B3/122 + B7/403' (band/PCI) for the journal and the history."""
+    parts = [str(c['band']) + ('/' + str(c['pci']) if c.get('pci') else '')
+             for c in [cells.get('primary') or {}, *(cells.get('scells') or [])] if c.get('band')]
+    return ' + '.join(parts) or '?'
+
+
+def flip_plan(before, serving):
+    """(off, keep): the serving bands go off, or only the primary one when that would leave no LTE
+    band. None when no LTE band would remain (a one-band set) or the serving band is unknown."""
+    for off in (serving, serving[:1]):
+        off = [b for b in off if b in before]
+        keep = [b for b in before if b not in off]
+        if off and any(b.startswith('eutran-') for b in keep):
+            return off, keep
+    return None
+
+
+def restore_bands(tracker, wait=True):
+    """Put the saved bands back unless the modem or its bands changed meanwhile, then forget them.
+    Raises while ModemManager cannot do it (the record stays for the next round)."""
+    saved = tracker.restore
+    if not saved:
+        return 'nothing to restore'
+    obj, data, supported, current = bands.modem_bands(bands.wait_modem(FLIP_REGISTER) if wait else None)
+    if bands.modem_key(data) != saved.get('key'):
+        result = 'not restored: another modem'
+    elif set(current) == set(saved['bands']):
+        result = 'already back'
+    elif set(current) != set(saved['keep']):
+        result = 'not restored: bands were changed meanwhile'
+    else:
+        try:
+            modem.disconnect()
+        except Exception:
+            pass  # not connected
+        bands.set_current(obj, saved['bands'])
+        result = 'restored'
+    tracker.restore = None
+    save()
+    return result
+
+
+def flip(tracker):
+    """The 4G re-register (v1.2), under the router locks: the serving bands off, register and connect
+    on another band, the saved set back, connect again. Returns the details for the history; raises
+    only when the saved bands are not back (tracker.restore stays set, step() retries)."""
+    started = time.monotonic()
+    obj, data, supported, before = bands.modem_bands()
+    cells = bands.serving()
+    plan = flip_plan(before, serving_bands(cells))
+    if not plan:
+        try:
+            modem.disconnect()
+        except Exception:
+            pass
+        run(['mmcli', '-m', obj, '--disable'], timeout=60)  # nothing to flip: the v1.1 detach
+        return {'method': 'detach', 'cells_before': cells_text(cells)}
+    off, keep = plan
+    tracker.restore = {'bands': before, 'keep': keep, 'key': bands.modem_key(data), 'at': int(time.time())}
+    save()
+    details = {'method': 'band flip', 'off': '+'.join(bands.short(b) for b in off), 'cells_before': cells_text(cells),
+               'changed': False}
+    try:
+        try:
+            modem.disconnect()
+        except Exception:
+            pass  # not connected; the band change re-registers the modem anyway
+        bands.set_current(obj, keep)
+        details['changed'] = True
+        time.sleep(bands.SETTLE_SECONDS)
+        bands.wait_registered(FLIP_REGISTER)
+        details['via_ip'] = modem.ensure()[1]['address']  # a data session on the other band
+        details['via'] = cells_text(bands.serving())
+    except Exception as exc:
+        details['via'] = 'failed: ' + str(exc)[:100]
+    details['restore'] = restore_bands(tracker)
+    try:
+        time.sleep(bands.SETTLE_SECONDS)
+        bands.wait_registered(FLIP_REGISTER)
+        details['ip'] = modem.ensure()[1]['address']
+        details['cells_after'] = cells_text(bands.serving())
+    except Exception as exc:
+        details['cells_after'] = 'reconnect pending: ' + str(exc)[:80]  # the monitor reconnects it
+    details['took'] = round(time.monotonic() - started)
+    return details
+
+
+def describe(details):
+    if details.get('error'):
+        return 'band flip failed: ' + details['error']
+    if details.get('method') != 'band flip':
+        return '%s (cells %s)' % (details.get('method'), details.get('cells_before'))
+    return 'band flip, %s off: %s -> %s -> %s (bands %s), %s s' % (
+        details.get('off'), details.get('cells_before'), details.get('via'), details.get('cells_after'),
+        details.get('restore'), details.get('took'))
 
 
 def reconnect(tracker, now, wall):
     wan = active().get('wan')
-    detach = 'detached'
     with locks():
         if busy_elsewhere():
             return
-        obj = modem.discover()
-        modem.disconnect()
+        tracker.last_reconnect = int(wall)  # saved with the restore record: no reconnect storm after a crash
         try:
-            run(['mmcli', '-m', obj, '--disable'], timeout=60)
+            details = flip(tracker)
         except Exception as exc:
-            detach = 'detach failed: ' + str(exc)[:100]  # disconnected anyway; the monitor reconnects
-    tracker.reconnected(now, wall, wan)
-    tracker.history[-1]['detach'] = detach
+            details = {'method': 'band flip', 'error': str(exc)[:150]}
+    tracker.reconnected(time.monotonic(), time.time(), wan)
+    tracker.history[-1].update(details)
     save()
-    message = ('4G modem re-registered: possible mobile whitelist (Russian sites %s, foreign %s); '
-               'new data session' % (tracker.ratio('ru'), tracker.ratio('foreign')))
-    event(message, ok=True)
-    print('whitelist: ' + message + ' · ' + detach + (' · 4G was the active WAN' if wan == 'lte' else ''), flush=True)
+    found = 'possible mobile whitelist (Russian sites %s, foreign %s)' % (tracker.ratio('ru'), tracker.ratio('foreign'))
+    if details.get('error'):
+        message = '4G modem re-register failed (%s): %s%s' % (
+            found, details['error'][:120], '; restoring the saved bands' if tracker.restore else '')
+    elif details.get('off') and not details.get('changed'):
+        message = '4G modem re-register did not run (%s): %s' % (found, details.get('via', '')[:120])
+    elif details.get('off'):
+        message = '4G modem re-registered (%s off for a moment): %s; new data session' % (details['off'], found)
+    else:
+        message = '4G modem re-registered: %s; new data session' % found
+    event(message, ok=not details.get('error') and details.get('changed', True))
+    print('whitelist: ' + message + ' · ' + describe(details) + (' · 4G was the active WAN' if wan == 'lte' else ''),
+          flush=True)
+
+
+def finish_restore(tracker):
+    """A flip that did not finish (crash, restart, reboot, ModemManager error): retry every round."""
+    if busy_elsewhere():
+        return
+    try:
+        with locks():
+            result = restore_bands(tracker, wait=False)
+    except BlockingIOError:
+        return
+    except Exception as exc:
+        text = str(exc)[:150]
+        if text != _restore_error['text']:
+            _restore_error['text'] = text
+            print('whitelist: saved 4G bands not back yet (' + text + '); retrying', flush=True)
+        return
+    _restore_error['text'] = None
+    print('whitelist: saved 4G bands after an unfinished band flip: ' + result, flush=True)
+    if result == 'restored':
+        event('4G bands restored after an unfinished whitelist reconnect', ok=True)
 
 
 def step(wan, cfg, now, wall):
     if wan not in _trackers:
         _trackers[wan] = Tracker(read(STATE, {}).get(wan, {}) if wan == 'lte' else {}, now)
     tracker = _trackers[wan]
+    if wan == 'lte' and tracker.restore:
+        finish_restore(tracker)
     with _lock:
         result = _done.pop(wan, None)
     if result and 'verdict' in result:

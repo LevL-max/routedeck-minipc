@@ -61,6 +61,7 @@ ROOTFS_FILES = [
     'usr/local/lib/router-xray/router_platform.py',
     'usr/local/lib/router-xray/router_transport.py',
     'usr/local/lib/router-xray/xray_control.py',
+    'usr/local/sbin/mihomo-4g-dns',
     'usr/local/sbin/mihomo-runtime-hook',
     'usr/local/sbin/mihomo-wait-lan',
     'usr/local/sbin/net-awg',
@@ -85,6 +86,7 @@ ROOTFS_FILES = [
     'etc/systemd/system/mihomo.service',
     'etc/systemd/system/mihomo.service.d/10-router-wan.conf',
     'etc/systemd/system/mihomo.service.d/30-xray.conf',
+    'etc/systemd/system/mihomo.service.d/40-4g-dns.conf',
     'etc/systemd/system/router-cpu-boost.service',
     'etc/systemd/system/router-kernel-retention.service',
     'etc/systemd/system/router-kernel-retention.timer',
@@ -153,8 +155,12 @@ SECRET_PATTERNS = [
     'etc/amnezia/amneziawg/**', 'etc/router/watchdog/**', 'etc/router/wan.json',
     'etc/sing-box/config.json', 'etc/sing-box/configs/**',
     'etc/mihomo/config.yaml', 'etc/mihomo/source-proxies.yaml', 'etc/mihomo/providers/**',
+    'etc/mihomo/controller.secret',
     'etc/xray/**', 'home/ubuntu/config.yaml', 'home/ubuntu/AWG_MiniPC_wg0/**',
 ]
+# Personal add-ons (your own services next to the router) are listed in a PRIVATE file
+# passed with --secret-patterns: one pattern per line, as above. They travel encrypted
+# with the profile; install.sh enables their units (UNITS_ENABLE in secrets.env).
 TEXT_LIMIT = 4 * 1024 * 1024
 
 
@@ -366,7 +372,16 @@ def write_host(profiles_out, name, snap, facts):
 
 def build_secrets(out_dir, name, snap, facts):
     out_dir.mkdir(parents=True, exist_ok=True)
-    picked = sorted(rel for rel in snap.entries if match(rel, SECRET_PATTERNS))
+    picked = sorted(rel for rel in snap.entries
+                    if match(rel, SECRET_PATTERNS) and '__pycache__' not in rel.split('/'))
+    states = {}
+    for line in snap.read('meta/unit-files.txt').decode().splitlines():
+        parts = line.split()
+        if len(parts) >= 2:
+            states[parts[0]] = parts[1]
+    units = [rel.rsplit('/', 1)[1] for rel in picked
+             if re.fullmatch(r'etc/systemd/system/[^/]+\.(service|timer)', rel)]
+    enable = [u for u in units if states.get(u) == 'enabled']
     manifest = ['# type\tpath\tmode\towner\tgroup\tsha256\ttarget']
     buf = io.BytesIO()
     now = int(time.time())
@@ -385,7 +400,8 @@ def build_secrets(out_dir, name, snap, facts):
                 manifest.append('\t'.join(['D', rel, entry['mode'], user, group, '-', '-']))
             else:
                 manifest.append('\t'.join(['L', rel, entry['mode'], user, group, '-', entry['target']]))
-        meta = ('PROFILE=%s\nSNAPSHOT_DATE=%s\nSECRETS_WAN_IF=%s\n' % (name, snap.date, facts['WAN_IF'])).encode()
+        meta = ('PROFILE=%s\nSNAPSHOT_DATE=%s\nSECRETS_WAN_IF=%s\nUNITS_ENABLE=%s\n'
+                % (name, snap.date, facts['WAN_IF'], ' '.join(enable))).encode()
         for member, payload in (('secrets.manifest', ('\n'.join(manifest) + '\n').encode()), ('secrets.env', meta)):
             info = tarfile.TarInfo(member)
             info.size, info.mode, info.mtime = len(payload), 0o600, now
@@ -402,7 +418,13 @@ def main():
     ap.add_argument('--snapshot', action='append', required=True, help='name=path.tgz')
     ap.add_argument('--profiles-out', required=True, help='PRIVATE directory for host profiles (host.env, authorized_keys)')
     ap.add_argument('--secrets-out', required=True, help='directory outside any git repo for plaintext bundles')
+    ap.add_argument('--secret-patterns', help='PRIVATE file with extra secret/add-on patterns, one per line')
     args = ap.parse_args()
+    if args.secret_patterns:
+        for line in Path(args.secret_patterns).read_text(encoding='utf-8').splitlines():
+            line = line.strip()
+            if line and not line.startswith('#'):
+                SECRET_PATTERNS.append(line)
     repo = Path(args.repo).resolve()
     secrets_out = Path(args.secrets_out).resolve()
     profiles_out = Path(args.profiles_out).resolve()
