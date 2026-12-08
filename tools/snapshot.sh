@@ -156,7 +156,8 @@ print(json.dumps({k: g.get(k) for k in keys}, ensure_ascii=False, indent=1))
   {
     find /etc /usr/local /opt /srv \( -path /etc/ssl/certs -o -path /etc/alternatives -o -path /etc/lvm/archive -o -path /etc/lvm/backup -o -path /etc/apparmor.d/cache -o -path /usr/local/share/man \) -prune -o \( -type f -o -type l -o -type d \) -print
     find /var/lib -mindepth 1 -maxdepth 1 \( -name 'router*' -o -name 'watchdog-rotator' -o -name 'tun-rotator' -o -name 'mihomo' -o -name 'sing-box' -o -name 'xray' -o -name 'amnezia*' \) -exec find {} \( -type f -o -type l -o -type d \) -print \;
-    find /home/ubuntu \( -path /home/ubuntu/.cache -o -path /home/ubuntu/.local -o -path /home/ubuntu/snap -o -path /home/ubuntu/.vscode-server -o -path /home/ubuntu/go -o -path /home/ubuntu/.npm \) -prune -o \( -type f -o -type l -o -type d \) -print
+    # Build caches and VCS trees in the home dir are not part of the router: skip them.
+    find /home/ubuntu \( -path /home/ubuntu/.cache -o -path /home/ubuntu/.local -o -path /home/ubuntu/snap -o -path /home/ubuntu/.vscode-server -o -path /home/ubuntu/go -o -path /home/ubuntu/.npm -o -path /home/ubuntu/.config/go -o -name gopath -o -name .git -o -name node_modules \) -prune -o \( -type f -o -type l -o -type d \) -print
     find /var/spool/cron/crontabs \( -type f -o -type d \) -print
   } 2>/dev/null | sort -u > "$T/cand"
   comm -23 "$T/cand" "$T/owned" > "$T/unowned"

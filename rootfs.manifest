@@ -85,6 +85,7 @@ F	etc/default/isc-dhcp-server	644	root	root	1	-
 F	etc/iptables/rules.v4	644	root	root	1	-
 F	etc/iptables/rules.v6	644	root	root	0	-
 F	etc/iproute2/rt_tables	644	root	root	0	-
+F	etc/sysctl.d/90-udp-rmem-default.conf	644	root	root	0	-
 F	etc/sysctl.d/99-conntrack-timeouts.conf	644	root	root	0	-
 F	etc/sysctl.d/99-conntrack.conf	644	root	root	0	-
 F	etc/sysctl.d/99-disable-ipv6.conf	644	root	root	1	-

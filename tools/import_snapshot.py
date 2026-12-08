@@ -120,6 +120,7 @@ ROOTFS_FILES = [
     'etc/iptables/rules.v4',
     'etc/iptables/rules.v6',
     'etc/iproute2/rt_tables',
+    'etc/sysctl.d/90-udp-rmem-default.conf',
     'etc/sysctl.d/99-conntrack-timeouts.conf',
     'etc/sysctl.d/99-conntrack.conf',
     'etc/sysctl.d/99-disable-ipv6.conf',
