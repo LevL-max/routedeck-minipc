@@ -1,9 +1,9 @@
 # Pinned downloads. Columns (TAB-separated):
 # name	version	asset	url	asset_sha256	binary_sha256	destination
 # asset_sha256 = GitHub release digest; binary_sha256 = the binary that runs on Mini-PC 2
-# (checked against its Router Updater / router-xray records on 2026-12-08).
-mihomo	v1.19.34	mihomo-linux-amd64-compatible-v1.19.34.gz	https://github.com/MetaCubeX/mihomo/releases/download/v1.19.34/mihomo-linux-amd64-compatible-v1.19.34.gz	2763f5b414527f7baf6dc57e3f82f3ab561eedf34bfd7c2f2cde1f7e592efe06	5b6644c487e5dffae86b0e0e9bb5cec445579a3a9d03977c09576fee2aeefc01	/usr/local/bin/mihomo
-sing-box-lx	v1.14.7-lx.50	sing-box-1.14.7-lx.50-linux-amd64.tar.gz	https://github.com/Leadaxe/sing-box-lx/releases/download/v1.14.7-lx.50/sing-box-1.14.7-lx.50-linux-amd64.tar.gz	bc6a6eb694d9235eca85ac54078e345b04cbd2a9515a9e8357fcdf5a5f88b167	6c83d522844a3bfe0b502ab169203de205100fac8684027f3ef951885e6b777f	/usr/bin/sing-box
+# (checked against its Router Updater / router-xray records on 2026-12-22).
+mihomo	v1.19.35	mihomo-linux-amd64-compatible-v1.19.35.gz	https://github.com/MetaCubeX/mihomo/releases/download/v1.19.35/mihomo-linux-amd64-compatible-v1.19.35.gz	798912cbd19709af3851cfa774870c60750f6475d78dbf3379b56c68cd81ed6f	ca4825ba317d5c3bdc0822e64216c0f103fa58e4d80e1b2ee38f4e6f073526d4	/usr/local/bin/mihomo
+sing-box-lx	v1.14.10-lx.60	sing-box-1.14.10-lx.60-linux-amd64.tar.gz	https://github.com/Leadaxe/sing-box-lx/releases/download/v1.14.10-lx.60/sing-box-1.14.10-lx.60-linux-amd64.tar.gz	0ae6374b201a45af9c45b95afd43692174aafcd97c0bf3a69adf5969324825ed	71ac5ce5f349c53c4fe525e0e0d86b648a63843cac348f18aaf59a537745e054	/usr/bin/sing-box
 xray	v26.11.9	Xray-linux-64.zip	https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip	b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82	e87bce586acdb9136aa5b1f1d9c8db9f1ea1d145b6d86368c7f6f662f9f6a66d	/var/lib/router-xray/versions/v26.11.9/xray
 sing-box-deb	1.14.2	sing-box_1.14.2_linux_amd64.deb	https://github.com/SagerNet/sing-box/releases/download/v1.14.2/sing-box_1.14.2_linux_amd64.deb	3a15ee1ee918cb5297ccf7fb4356b31ba85f8a7c01da122c5b3e3aeda0568001	-	dpkg
 zashboard	v3.30.0	dist.zip	https://github.com/Zephyruso/zashboard/releases/download/v3.30.0/dist.zip	1f91c014e61e768240a86ad0a9bd565b247ec5a0e26b125fb5d19076682905b7	-	/etc/mihomo/zashboard
