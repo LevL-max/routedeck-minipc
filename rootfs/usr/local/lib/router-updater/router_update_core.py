@@ -97,13 +97,19 @@ def run(command, timeout=60, check=True, env=None, record=True):
 
 
 @contextlib.contextmanager
-def exclusive(path=LOCK, wait=False):
+def exclusive(path=LOCK, wait=False, patience=0):
+    # patience: seconds to wait for a short holder (router-wan takes the locks for 0.2 s every 10 s)
     with open(path, 'a+') as f:
         os.chmod(path, 0o600)
-        try:
-            fcntl.flock(f, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
-        except BlockingIOError:
-            raise RuntimeError('Another update or router operation is running')
+        deadline = time.monotonic() + patience
+        while True:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise RuntimeError('Another update or router operation is running')
+                time.sleep(0.1)
         try:
             yield
         finally:
@@ -112,7 +118,7 @@ def exclusive(path=LOCK, wait=False):
 
 def is_busy():
     try:
-        with exclusive():
+        with exclusive(patience=0.5):
             return False
     except RuntimeError:
         return True
@@ -451,8 +457,8 @@ def replace_component(name, source, metadata):
     write_json(checkpoint / 'metadata.json', record)
     progress('Checkpoint created; replacing only the selected component binary')
     with contextlib.ExitStack() as locks:
-        locks.enter_context(exclusive(Path('/run/watchdog-rotator.lock')))
-        locks.enter_context(exclusive(Path('/run/tun-rotator.lock')))
+        locks.enter_context(exclusive(Path('/run/watchdog-rotator.lock'), patience=20))
+        locks.enter_context(exclusive(Path('/run/tun-rotator.lock'), patience=20))
         guard = guard_active_route(name, mode, active)
         recovered = False
         try:
@@ -593,8 +599,8 @@ def system_action(action, route):
     env = clean_env()
     env.update({'DEBIAN_FRONTEND': 'noninteractive', 'NEEDRESTART_MODE': 'l', 'LC_ALL': 'C'})
     with contextlib.ExitStack() as locks:
-        locks.enter_context(exclusive(Path('/run/watchdog-rotator.lock')))
-        locks.enter_context(exclusive(Path('/run/tun-rotator.lock')))
+        locks.enter_context(exclusive(Path('/run/watchdog-rotator.lock'), patience=20))
+        locks.enter_context(exclusive(Path('/run/tun-rotator.lock'), patience=20))
         run(['apt-get', '--no-download', '--assume-yes', '--no-remove',
              '-o', 'DPkg::Lock::Timeout=15', '-o', 'Dpkg::Options::=--force-confdef',
              '-o', 'Dpkg::Options::=--force-confold', 'install'] + plan['packages'], timeout=7200, env=env)

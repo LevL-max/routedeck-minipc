@@ -65,7 +65,7 @@ def mode_guard():
         raise RuntimeError('Router reboot is pending')
     if pending_service() or pending_xray() or pending_wan():
         raise RuntimeError('An update operation is running; wait before changing the router mode')
-    with core.exclusive():
+    with core.exclusive(patience=3):
         yield
 
 

@@ -172,6 +172,12 @@ def firewall():
                         ('INPUT', ['-i', 'wwan+', '-j', 'ROUTER_LTE_INPUT'])):
         if run(['iptables', '-w', '5', '-C', chain, *args], check=False).returncode:
             run(['iptables', '-w', '5', '-I', chain, '1', *args])
+    # A late packet of a connection that a mode switch has already forgotten is answered by this router itself,
+    # with the tunnel address and past the tunnel. Nothing with a foreign source address may leave on a provider line.
+    for name in (ETH, 'wwan+'):
+        args = ['-o', name, '!', '-s', LAN_CIDR, '-m', 'addrtype', '!', '--src-type', 'LOCAL', '--limit-iface-out', '-j', 'DROP']
+        if run(['iptables', '-w', '5', '-C', 'OUTPUT', *args], check=False).returncode:
+            run(['iptables', '-w', '5', '-I', 'OUTPUT', '1', *args])
 
 def direct_nat():
     # nft hosts: router-apply-mode renders masquerading for the selected WAN.

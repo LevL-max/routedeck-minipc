@@ -31,8 +31,9 @@ ROTATE_AT=6
 REAPPLY_COOLDOWN=30
 ROTATE_COOLDOWN=120
 
-# In your design, net-tun repairs policy/NAT after daemon reload
-NET_TUN="/usr/local/sbin/net-tun"
+# Re-applies routing/NAT of the mode that is selected NOW. net-tun would select TUN again and
+# override a user who chose another mode while the health check was running.
+RESTORE="/usr/local/sbin/router-restore-runtime"
 MODE_FILE="/etc/router/mode"
 # ==================
 
@@ -76,7 +77,11 @@ touch "$LOG"
 chmod 600 "$LOG" 2>/dev/null || true
 
 exec 9>"$LOCK_FILE"
-flock -n 9 || exit 0
+# A button (restart/rotate) waits for a running check instead of silently doing nothing.
+case "${1:-}" in
+  restart|rotate) flock -w 25 9 || { echo "The watcher is still busy, try again" >&2; exit 75; } ;;
+  *) flock -n 9 || exit 0 ;;
+esac
 
 ts(){ date "+%F %T"; }
 log(){ echo "[$(ts)] $*" >> "$LOG"; }
@@ -109,11 +114,12 @@ health_ok(){
 
 # IMPORTANT: sing-box must reload config (restart), then net-tun repairs routing/NAT
 reload_current(){
+  mode_is_tun || { log "mode changed during the check, nothing done"; return 0; }
   # Reload sing-box so new outbound is actually used
   systemctl restart sing-box >/dev/null 2>&1 || true
 
   # Re-apply your authoritative tun routing/NAT policy
-  "$NET_TUN" >/dev/null 2>&1 || true
+  "$RESTORE" >/dev/null 2>&1 || true
 }
 
 apply_variant(){

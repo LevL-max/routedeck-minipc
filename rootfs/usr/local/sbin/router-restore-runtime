@@ -34,11 +34,11 @@ verify_basic(){
     direct)
       ! iptables -t mangle -S PREROUTING 2>/dev/null | grep -F -- '--comment LAN_MODE_MARK' | grep -q . && iptables -t nat -C POSTROUTING -s "$LAN_CIDR" -o "$WAN_IF" -j MASQUERADE 2>/dev/null ;;
     awg)
-      ip link show wg0 >/dev/null 2>&1 && ip rule show | grep -Eq 'fwmark 0x1([^0-9a-f]|$).*lookup (awg|100)' && ip route show table 100 | grep -Eq '^default .*dev wg0([[:space:]]|$)' && iptables -t mangle -S PREROUTING | grep -F -- '--set-xmark 0x1/' >/dev/null ;;
+      ip link show wg0 >/dev/null 2>&1 && ip rule show | grep -E 'fwmark 0x1([^0-9a-f]|$).*lookup (awg|100)' >/dev/null && ip route show table 100 | grep -E '^default .*dev wg0([[:space:]]|$)' >/dev/null && iptables -t mangle -S PREROUTING | grep -F -- '--set-xmark 0x1/' >/dev/null ;;
     tun)
-      ip link show tun0 >/dev/null 2>&1 && ip rule show | grep -Eq 'fwmark 0x2([^0-9a-f]|$).*lookup (tun|tun0|110)' && ip route show table 110 | grep -Eq '^default .*dev tun0([[:space:]]|$)' && iptables -t mangle -S PREROUTING | grep -F -- '--set-xmark 0x2/' >/dev/null ;;
+      ip link show tun0 >/dev/null 2>&1 && ip rule show | grep -E 'fwmark 0x2([^0-9a-f]|$).*lookup (tun|tun0|110)' >/dev/null && ip route show table 110 | grep -E '^default .*dev tun0([[:space:]]|$)' >/dev/null && iptables -t mangle -S PREROUTING | grep -F -- '--set-xmark 0x2/' >/dev/null ;;
     mihomo)
-      ip link show mihomo0 >/dev/null 2>&1 && ip rule show | grep -Eq 'fwmark 0x3([^0-9a-f]|$).*lookup (mihomo|120)' && ip route show table 120 | grep -Eq '^default .*dev mihomo0([[:space:]]|$)' && iptables -t mangle -S PREROUTING | grep -F -- '--set-xmark 0x3/' >/dev/null ;;
+      ip link show mihomo0 >/dev/null 2>&1 && ip rule show | grep -E 'fwmark 0x3([^0-9a-f]|$).*lookup (mihomo|120)' >/dev/null && ip route show table 120 | grep -E '^default .*dev mihomo0([[:space:]]|$)' >/dev/null && iptables -t mangle -S PREROUTING | grep -F -- '--set-xmark 0x3/' >/dev/null ;;
   esac
 }
 

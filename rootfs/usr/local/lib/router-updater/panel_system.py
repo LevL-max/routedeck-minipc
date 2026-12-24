@@ -162,7 +162,7 @@ def request_reboot(body):
 def perform_reboot(ident):
     import kernel_policy as k
     try:
-        with c.exclusive(), k.package_locks():
+        with c.exclusive(patience=30), k.package_locks():
             state = c.read_json(REBOOT_STATE, {})
             if state.get('id') != ident or state.get('status') != 'scheduled':
                 raise RuntimeError('Reboot request is no longer active')

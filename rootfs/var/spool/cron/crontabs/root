@@ -16,5 +16,4 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 0 1 * * * /usr/bin/tail -n 1500 /var/log/tun-rotator.log > /var/log/tun-rotator.log.tmp && /bin/mv /var/log/tun-rotator.log.tmp /var/log/tun-rotator.log
 
 # Boot safety
-@reboot sleep 30 && /usr/local/sbin/router-restore-runtime >/dev/null 2>&1
 @reboot /usr/bin/cpupower frequency-set -g performance

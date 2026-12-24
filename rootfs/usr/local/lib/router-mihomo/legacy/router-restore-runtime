@@ -54,12 +54,6 @@ fi
 # Apply LAN marking (PREROUTING only, SSH-safe)
 /usr/local/sbin/router-apply-mode
 
-# --- CRITICAL FIX: flush LAN conntrack on AWG switch ---
-if [[ "$MODE" == "awg" ]] && command -v conntrack >/dev/null 2>&1; then
-  conntrack -D -s "$LAN_CIDR" >/dev/null 2>&1 || true
-  conntrack -D -d "$LAN_CIDR" >/dev/null 2>&1 || true
-fi
-
 # --- NAT exclusivity ---
 case "$MODE" in
   direct)
@@ -78,6 +72,13 @@ case "$MODE" in
     ensure_nat "$TUN_IF"
     ;;
 esac
+
+# --- CRITICAL FIX: forget the LAN connections, last of all: after the mark, the route and the NAT of the new mode ---
+# A packet between the flush and the NAT rule is remembered without NAT and its stream stays dead.
+if command -v conntrack >/dev/null 2>&1; then
+  conntrack -D -s "$LAN_CIDR" >/dev/null 2>&1 || true
+  conntrack -D -d "$LAN_CIDR" >/dev/null 2>&1 || true
+fi
 
 # --- MSS clamp ---
 iptables -t mangle -C FORWARD -o "$WG_IF" -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null || \

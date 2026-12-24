@@ -108,7 +108,14 @@ touch "$LOG"
 chmod 600 "$LOG" 2>/dev/null || true
 
 exec 9>"$LOCK_FILE"
-flock -n 9 || exit 0
+case "${1:-}" in
+  restart|rotate)
+    # A button waits for a running check instead of silently doing nothing. It also takes the lock under which cron
+    # starts this script and under which the updater and other tools work on the tunnel.
+    exec 8>/run/watchdog-rotator.lock
+    { flock -w 25 8 && flock -w 25 9; } || { echo "The watcher is still busy, try again" >&2; exit 75; } ;;
+  *) flock -n 9 || exit 0 ;;
+esac
 
 set_active(){
   echo "$1" > "$ACTIVE_FILE"
