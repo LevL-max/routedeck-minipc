@@ -77,7 +77,7 @@ sudo routedeck-minipc/install.sh --profile ~/my-profiles/pc2
 | `/etc/router/watchdog/temp_1/wg0.conf`, `temp_2/…`, `active` | root:root | 700, 600 | копии для сторожа AWG |
 | `/etc/sing-box/config.json`, `/etc/sing-box/configs/tun_1.json`, `tun_2.json` | ubuntu:sing-box | 664, 640 | режим TUN: активный и два профиля |
 | `/etc/mihomo/config.yaml` | root:root | 640 | Mihomo: DNS `127.0.0.1:1053`, контроллер `192.168.50.1:9090` |
-| `/etc/xray/config.json`, `nodes.json` | ubuntu:router-xray | 640 | SOCKS-мосты Xray для Mihomo |
+| `/etc/xray/config.json`, `nodes.json` | ubuntu:router-xray | 640 | SOCKS-мосты Xray для Mihomo. Адрес, порт и id сервера пишутся прямо в `settings`: старую форму с `vnext` Xray 26.12.22 не принимает |
 | `/etc/router/wan.json` | root:root | 600 | WAN и 4G: APN, резервирование |
 
 Когда файлы на месте, панель умеет их заменять и проверять. Создать файл с нуля из панели нельзя.
@@ -93,7 +93,7 @@ sudo routedeck-minipc/install.sh --profile ~/my-profiles/pc2
 3. **Бинарники** из `lock/binaries.lock`. У каждого проверяется sha256 и архива, и самого файла:
    - mihomo v1.19.35;
    - sing-box LX 1.14.10-lx.60 поверх пакета sing-box 1.14.2 (через dpkg-divert);
-   - xray v26.11.9;
+   - xray v26.12.22;
    - веб-панель Mihomo (Zashboard, необязательна).
 4. **Пользователи** `ubuntu` и `router-xray`.
 5. **Файлы роутера** из `rootfs/` по `rootfs.manifest`, с правами и владельцами. Прочие netplan-файлы откладываются в сторону.

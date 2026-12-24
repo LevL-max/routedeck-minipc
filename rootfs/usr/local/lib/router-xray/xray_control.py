@@ -246,6 +246,7 @@ def wait_service():
 def canary(binary,nodes,required):
     config=read(CONFIG)
     for inbound in config['inbounds']:inbound['port']+=1000
+    for key in ('api','metrics'):config.pop(key,None)  # their own listen ports belong to the running core
     with tempfile.TemporaryDirectory(prefix='canary-',dir=ROOT) as tmp:
         file=Path(tmp)/'config.json';atomic(file,config)
         for inbound in config['inbounds']:

@@ -5,6 +5,18 @@ import yaml
 CONFIG=Path('/etc/xray/config.json')
 MIHOMO=Path('/etc/mihomo/config.yaml')
 NODES=Path('/etc/xray/nodes.json')
+def servers_of(settings):
+    """Every (address, port) in an outbound's settings, whatever their form: flat (address and port beside the id, the
+    only form Xray 26.12.22 takes), the older vnext list, or another nesting of a later version."""
+    found, todo = [], [settings]
+    while todo:
+        x = todo.pop(0)
+        if isinstance(x, dict):
+            if isinstance(x.get('address'), str) and x['address'] and str(x.get('port')).isdigit():
+                found.append((x['address'], int(x['port'])))
+            else: todo += list(x.values())
+        elif isinstance(x, list): todo += x
+    return found
 def live_nodes(config_path=None):
     c=json.loads((config_path or CONFIG).read_text());m=yaml.safe_load(MIHOMO.read_text())
     try:meta=json.loads(NODES.read_text())
@@ -22,12 +34,12 @@ def live_nodes(config_path=None):
         if not rules or any(k in rules[0] for k in ('domain','ip','port','network','source','protocol','balancerTag')):
             raise ValueError('Each SOCKS listener requires an unconditional inbound → outbound rule')
         tag=rules[0].get('outboundTag');o=outbound.get(tag,{})
-        servers=o.get('settings',{}).get('vnext',[])
+        servers=servers_of(o.get('settings'))
         if o.get('protocol')!='vless' or len(servers)!=1:raise ValueError('Expected one VLESS server per SOCKS port')
         stream=o.get('streamSettings',{});r=stream.get('realitySettings',{})
         result.append({'name':proxies.get(i['port']) or names.get(i['tag']) or i['tag'],
-            'port':i['port'],'inbound':i['tag'],'outbound':tag,'server':servers[0]['address'],
-            'server_port':servers[0]['port'],'network':stream.get('network','tcp'),
+            'port':i['port'],'inbound':i['tag'],'outbound':tag,'server':servers[0][0],
+            'server_port':servers[0][1],'network':stream.get('network','tcp'),
             'fingerprint':r.get('fingerprint',stream.get('tlsSettings',{}).get('fingerprint')),
             'in_mihomo':i['port'] in proxies})
     if not result:raise ValueError('No Xray SOCKS bridge listeners found')
