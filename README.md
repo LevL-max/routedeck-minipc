@@ -91,8 +91,8 @@ sudo routedeck-minipc/install.sh --profile ~/my-profiles/pc2
 
    Пока идёт установка, новые службы не стартуют. ModemManager помечается как вручную установленный, чтобы `apt autoremove` его не снёс.
 3. **Бинарники** из `lock/binaries.lock`. У каждого проверяется sha256 и архива, и самого файла:
-   - mihomo v1.19.35;
-   - sing-box LX 1.14.10-lx.60 поверх пакета sing-box 1.14.2 (через dpkg-divert);
+   - mihomo v1.19.36;
+   - sing-box LX 1.14.11-lx.61 поверх пакета sing-box 1.14.2 (через dpkg-divert);
    - xray v26.12.22;
    - веб-панель Mihomo (Zashboard, необязательна).
 4. **Пользователи** `ubuntu` и `router-xray`.
