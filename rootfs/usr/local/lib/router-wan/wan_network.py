@@ -178,6 +178,13 @@ def firewall():
         args = ['-o', name, '!', '-s', LAN_CIDR, '-m', 'addrtype', '!', '--src-type', 'LOCAL', '--limit-iface-out', '-j', 'DROP']
         if run(['iptables', '-w', '5', '-C', 'OUTPUT', *args], check=False).returncode:
             run(['iptables', '-w', '5', '-I', 'OUTPUT', '1', *args])
+    # awg-order-v1: AmneziaWG gives its junk packets a random priority and its handshake a high one, so on the way they
+    # overtake the masking packets that were sent before them, and a filter that judges a connection by its first packet
+    # cuts it after 25 packets. With one priority for everything this router itself sends the order stays as it was sent.
+    # No line mark in the rule: the very first packets of a starting tunnel leave before the mark is set.
+    args = ['-p', 'udp', '-m', 'addrtype', '--src-type', 'LOCAL', '-m', 'dscp', '!', '--dscp', '0', '-j', 'DSCP', '--set-dscp', '0']
+    if run(['iptables', '-w', '5', '-t', 'mangle', '-C', 'POSTROUTING', *args], check=False).returncode:
+        run(['iptables', '-w', '5', '-t', 'mangle', '-A', 'POSTROUTING', *args], check=False)
 
 def direct_nat():
     # nft hosts: router-apply-mode renders masquerading for the selected WAN.
