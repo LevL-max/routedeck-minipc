@@ -535,8 +535,8 @@ def parse_plan(text):
 
 
 def system_plan(transport, refresh):
-    options = apt_options(transport)
     if refresh:
+        options = apt_options(transport)
         progress('Refreshing APT package indexes; installed packages are unchanged')
         run(['apt-get'] + options + ['update'], timeout=1800)
     result = run(['apt-get', '--simulate', '--with-new-pkgs', '--no-remove', 'upgrade'], timeout=120)
@@ -545,8 +545,26 @@ def system_plan(transport, refresh):
             'version': '%d packages' % len(parse_plan(result.stdout))}
 
 
+def finish_interrupted():
+    # dpkg-finish-v1: after a power cut in the middle of an installation apt refuses everything until dpkg has finished it;
+    # Ubuntu's nightly service stops at the same lock before its own repair, and nothing in the panel could put it right.
+    if not any(name.isdigit() for name in os.listdir('/var/lib/dpkg/updates')) and \
+            not run(['dpkg', '--audit'], record=False).stdout.strip():
+        return
+    progress('An earlier package installation was cut off; finishing it first')
+    env = clean_env()
+    env.update({'DEBIAN_FRONTEND': 'noninteractive', 'NEEDRESTART_MODE': 'l'})
+    with contextlib.ExitStack() as locks:
+        locks.enter_context(exclusive(Path('/run/watchdog-rotator.lock'), patience=20))
+        locks.enter_context(exclusive(Path('/run/tun-rotator.lock'), patience=20))
+        # check=False: if another dpkg is at work right now, apt waits for it below and says so itself
+        run(['dpkg', '--force-confdef', '--force-confold', '--configure', '-a'], timeout=1800, env=env, check=False)
+
+
 def system_action(action, route):
     directory = component_dir('system')
+    if action in ('prepare', 'install'):
+        finish_interrupted()
     if action in ('check', 'prepare'):
         with transport_for(route) as transport:
             plan = system_plan(transport, refresh=True)
@@ -621,6 +639,10 @@ def system_action(action, route):
             raise RuntimeError('AWG DKMS is not installed for kernel %s. Do not reboot until repaired.' % kernel)
     progress('System packages installed. Reboot required: ' + str(Path('/var/run/reboot-required').exists()))
     (directory / 'staged.json').unlink(missing_ok=True)
+    try:  # updates-recount-v1: count at once what still waits, the card went on showing the packages that had just been installed
+        write_json(directory / 'check.json', dict(system_plan(None, refresh=False), route=route))
+    except Exception as exc:
+        cleanup_warning(exc)
     try:
         kernel_policy.enforce()
     except Exception as exc:

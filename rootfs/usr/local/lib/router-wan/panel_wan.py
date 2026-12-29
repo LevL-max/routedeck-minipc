@@ -48,7 +48,7 @@ def post(h):
         if not 0<size<=4096: raise ValueError('Invalid request size')
         body = json.loads(h.rfile.read(size))
         if h.path.endswith('/sms/delete'):
-            with locks(), _sms_lock:
+            with locks(patience=8), _sms_lock:  # line-wait-v1
                 result = wan_modem.delete_sms(body)
                 _sms_cache = None; _sms_time = 0
             h.j(result)

@@ -179,7 +179,8 @@ restart_stage1(){
     reload_tunnel
   fi
   echo "$(now)" > "$LAST_RESTART_FILE"
-  handshake_ok && fail_reset
+  # restart-ok-v1: a first handshake or page slower than this command is no failure of the command; the panel's health check judges the tunnel
+  if handshake_ok; then fail_reset; fi
 }
 
 rotate_stage2(){
@@ -197,7 +198,7 @@ rotate_stage2(){
   apply_variant "$nxt"
   set_active "$nxt"
   echo "$(now)" > "$LAST_ROTATE_FILE"
-  handshake_ok && fail_reset
+  if handshake_ok; then fail_reset; fi
 }
 
 # ===== ENTRY =====

@@ -93,8 +93,26 @@ def run(args, timeout=15, check=True, data=None):
 def command_json(args, timeout=15):
     return json.loads(run(args, timeout).stdout)
 
+class Busy(BlockingIOError):
+    """The router's locks are taken. A BlockingIOError still, only with words for the panel."""
+
 @contextlib.contextmanager
-def locks(skip_updater=False):
+def locks(skip_updater=False, patience=0):
+    # line-wait-v1: patience = seconds a pressed button waits for a holder that ends by itself: router-wan's own
+    # pass (0.2 s every 10 s, seconds right after a change or while it reconnects 4G). All locks or none on every try.
+    deadline = time.monotonic()+patience
+    while True:
+        try: fds = take(skip_updater)
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                raise Busy('Another router operation is still running; nothing was changed. Try again in a minute') from None
+            time.sleep(0.1)
+        else: break
+    try: yield
+    finally:
+        for fd in reversed(fds): os.close(fd)
+
+def take(skip_updater):
     fds = []
     try:
         # router-apply-mode takes its own lock; router-wan calls it, so it must not hold that lock.
@@ -107,9 +125,10 @@ def locks(skip_updater=False):
             fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
             fds.append(fd)
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        yield
-    finally:
+        return fds
+    except BaseException:
         for fd in reversed(fds): os.close(fd)
+        raise
 
 def event(message, **kw):
     atomic(ROOT/'last-action.json', dict(message=message, at=int(time.time()), **kw))

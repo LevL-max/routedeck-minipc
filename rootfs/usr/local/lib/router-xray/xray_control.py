@@ -345,7 +345,7 @@ def enqueue(request):
     if op in ('install','rollback','stop','restart') and request.get('confirm') is not True:
         raise ValueError('Confirmation required')
     if TRANSACTION.exists():raise RuntimeError('Core recovery is pending')
-    with lock('/run/lock/router-xray-launch.lock'),lock('/run/router-updater.lock'):
+    with lock('/run/lock/router-xray-launch.lock'),lock('/run/router-updater.lock',3):  # xray-wait-v1
         from panel_updates import pending_service
         from panel_system import reboot_status
         if running(UNIT) or pending_service() or reboot_status()['pending']:raise RuntimeError('Another router operation is running')

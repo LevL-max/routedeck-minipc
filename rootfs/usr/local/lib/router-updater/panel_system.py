@@ -43,10 +43,10 @@ def parse_geo(data):
 YANDEX_IP_URL = 'https://ipv4-internet.yandex.net/api/v0/ip'
 
 
-def _lookup(transport, url, connect, total):
+def _lookup(transport, url, connect, total, *headers):
     result = c.run(['curl', '--silent', '--show-error', '--fail', '--proto', '=https',
                     '--connect-timeout', str(connect), '--max-time', str(total), '--max-filesize', '32768',
-                    '--proxy', transport.url, '--noproxy', '', url], timeout=total + 5, record=False)
+                    '--proxy', transport.url, '--noproxy', '', *(x for h in headers for x in ('-H', h)), url], timeout=total + 5, record=False)
     if len(result.stdout) > 32768:
         raise RuntimeError('IP lookup response is too large')
     transport.validate_route()
@@ -72,7 +72,8 @@ def fetch_geo():
         except Exception:
             if transport.mode not in ('direct', 'awg'):
                 raise
-        return parse_plain_ip(_lookup(transport, YANDEX_IP_URL, 4, 6))
+        # yandex-origin-v1: without this header Yandex answers "127.0.0.1"
+        return parse_plain_ip(_lookup(transport, YANDEX_IP_URL, 4, 6, 'Origin: https://yandex.ru'))
 
 
 def invalidate_geo():

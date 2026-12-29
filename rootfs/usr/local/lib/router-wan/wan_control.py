@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -107,11 +108,27 @@ def bind_awg():
                  'interface': cfg['interface'], 'address': cfg['address']}
     desired = net.MARKS[selected['wan']]
     current = run(['awg', 'show', 'wg0', 'fwmark']).stdout.strip()
-    if current != hex(desired) or read(ROOT/'awg-path.json') != signature:
+    before = read(ROOT/'awg-path.json')
+    if current != hex(desired) or before != signature:
         # Updating the device mark also clears cached endpoint source addresses.
-        # Retain the interface, peer and session while selecting the new underlay.
-        run(['awg', 'set', 'wg0', 'fwmark', str(desired)])
+        # Retain the interface, routes, addresses and home connections while selecting the new underlay.
+        moved = (before or {}).get('ifindex') == signature['ifindex'] and before != signature
+        if not (moved and new_awg_session(desired)):
+            run(['awg', 'set', 'wg0', 'fwmark', str(desired)])
         atomic(ROOT/'awg-path.json', signature)
+
+def new_awg_session(mark):
+    """awg-new-session-v1: the mobile operator lets one or two answers of a tunnel opened on another line (or on
+    another 4G address) through and then freezes it, because it never saw that tunnel's handshake. So the running
+    settings are loaded once more: a new handshake on this line; wg0 itself, its port and its routes stay."""
+    try:
+        now = run(['awg', 'showconf', 'wg0'], timeout=5).stdout
+        if '[Peer]' not in now: return False
+        now = re.sub(r'(?mi)^FwMark *=.*\n', '', now).replace('[Interface]', '[Interface]\nFwMark = '+hex(mark), 1)
+        run(['awg', 'setconf', 'wg0', '/dev/stdin'], timeout=10, data=now)
+        return True
+    except (RuntimeError, OSError, subprocess.SubprocessError):
+        return False  # as before: the check after the change restarts a silent tunnel
 
 
 def mtu_plans(values=None):
@@ -446,7 +463,7 @@ def worker():
     done = None
     prior = read(JOB, {})  # wan-force-v1: shown again when an automatic request is dropped
     try:
-        with locks():
+        with locks(patience=90):  # line-wait-v1: the daemon may be in its own pass or reconnecting 4G
             atomic(JOB, {'status': 'running', 'at': int(time.time()), 'message': 'Checking internet and preserving traffic mode'})
             cfg = settings()
             if body['action'] == 'awg_mtu':
@@ -508,9 +525,18 @@ def worker():
     finally:
         (ROOT/'request.json').unlink(missing_ok=True)
 
+def starting():
+    # boot-order-v1: is the traffic mode still coming up after a start of the machine
+    state = run(['systemctl', 'show', 'router-restore.service', '-p', 'ActiveState', '--value'],
+                timeout=5, check=False).stdout.strip()
+    return state in ('inactive', 'activating') and float(Path('/proc/uptime').read_text().split()[0]) < 300
+
 def recover(force=False):
     tx = read(TX)
     if not tx or (not force and time.time() < tx['deadline']): return
+    # boot-order-v1: putting 4G bands back keeps the common lock for minutes, until the modem is up; router-restore waits
+    # 10 s for it and nobody tries again: the home stayed without Internet. The traffic mode goes first, the timer asks again in 5 s.
+    if tx.get('kind') == 'bands' and not force and starting(): return
     run(['systemctl', 'stop', 'router-wan-worker.service'], timeout=15, check=False)
     with locks():
         tx = read(TX)
@@ -536,6 +562,8 @@ def boot():
         for path, data in tx['files'].items(): atomic(path, bytes.fromhex(data))
         if tx.get('awg'): awg.restore(tx['awg'])
         atomic(ACTIVE, tx['before']); atomic(SETTINGS, tx['settings']); TX.unlink()
+    if not TX.exists() and read(JOB, {}).get('status') in ('queued', 'running'):  # boot-job-v1: the change ended with the restart; the card said RUNNING and the band buttons stayed locked
+        atomic(JOB, {'status': 'rolled_back', 'at': int(time.time()), 'message': 'The router restarted during this change; nothing is running now'})
     cfg = settings()
     target = active()['wan']
     mobile = None
